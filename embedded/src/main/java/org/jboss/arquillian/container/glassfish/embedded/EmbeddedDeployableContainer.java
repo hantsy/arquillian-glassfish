@@ -50,8 +50,6 @@ import org.jboss.shrinkwrap.api.spec.EnterpriseArchive;
 import org.jboss.shrinkwrap.api.spec.WebArchive;
 import org.jboss.shrinkwrap.descriptor.api.Descriptor;
 
-import static java.util.Arrays.asList;
-import static java.util.Arrays.copyOfRange;
 import static org.jboss.shrinkwrap.api.Filters.include;
 import static org.jboss.arquillian.container.glassfish.embedded.ShrinkWrapUtil.toURL;
 
@@ -167,24 +165,6 @@ public class EmbeddedDeployableContainer implements DeployableContainer<Embedded
                 executeCommand(COMMAND_ADD_RESOURCES, resource);
             } catch (Throwable e) {
                 throw new RuntimeException("Could not deploy resources file: " + resource, e);
-            }
-        }
-
-        for (String commandLine : configuration.getPostBootCommandList()) {
-            String[] commandParts = commandLine.split(" ");
-
-            List<String> arguments = List.of();
-
-            if (commandParts.length > 1) {
-                arguments = asList(copyOfRange(commandParts, 1, commandParts.length));
-            }
-
-            try {
-                log.info("Executing post boot command: " + commandLine);
-                CommandRunner commandRunner = glassfish.getCommandRunner();
-                commandRunner.run(commandParts[0], arguments.toArray(String[]::new));
-            } catch (GlassFishException e) {
-                log.log(Level.WARNING, "Unable to execute: " + commandLine, e);
             }
         }
     }

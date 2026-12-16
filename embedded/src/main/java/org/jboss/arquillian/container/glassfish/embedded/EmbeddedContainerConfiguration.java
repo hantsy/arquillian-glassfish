@@ -40,7 +40,6 @@ public class EmbeddedContainerConfiguration implements ContainerConfiguration {
     private boolean configurationReadOnly = true;
     private boolean cleanup = true;
     private String resourcesXml;
-    private String postBootCommands;
 
     public int getBindHttpPort() {
         return bindHttpPort;
@@ -106,14 +105,6 @@ public class EmbeddedContainerConfiguration implements ContainerConfiguration {
         this.resourcesXml = resourcesXml;
     }
 
-    public String getPostBootCommands() {
-        return postBootCommands;
-    }
-
-    public void setPostBootCommands(String postBootCommands) {
-        this.postBootCommands = postBootCommands;
-    }
-
     public List<String> getResourcesXmlList() {
         if (resourcesXml == null) {
             return Collections.emptyList();
@@ -123,16 +114,6 @@ public class EmbeddedContainerConfiguration implements ContainerConfiguration {
             resources.add(resource.trim());
         }
         return resources;
-    }
-
-    public List<String> getPostBootCommandList() {
-        if (postBootCommands == null) {
-            return Collections.emptyList();
-        }
-        return java.util.Arrays.stream(postBootCommands.lines().toArray(String[]::new))
-            .map(String::trim)
-            .filter(s -> !s.isEmpty() && !s.startsWith("#"))
-            .toList();
     }
 
     @Override
