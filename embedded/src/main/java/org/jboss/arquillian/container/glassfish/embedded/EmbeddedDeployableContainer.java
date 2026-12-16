@@ -18,6 +18,9 @@
 package org.jboss.arquillian.container.glassfish.embedded;
 
 import java.io.File;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +49,7 @@ import org.jboss.arquillian.container.spi.client.protocol.metadata.ProtocolMetaD
 import org.jboss.arquillian.container.spi.client.protocol.metadata.Servlet;
 import org.jboss.shrinkwrap.api.Archive;
 import org.jboss.shrinkwrap.api.ArchivePath;
+import org.jboss.shrinkwrap.api.exporter.ZipExporter;
 import org.jboss.shrinkwrap.api.spec.EnterpriseArchive;
 import org.jboss.shrinkwrap.api.spec.WebArchive;
 import org.jboss.shrinkwrap.descriptor.api.Descriptor;
@@ -213,7 +217,7 @@ public class EmbeddedDeployableContainer implements DeployableContainer<Embedded
     public ProtocolMetaData deploy(Archive<?> archive) throws DeploymentException {
         String deploymentName = createDeploymentName(archive.getName());
         try {
-            glassfish.getDeployer().deploy(ShrinkWrapUtil.toURL(archive), "--name", deploymentName);
+            glassfish.getDeployer().deploy(toUri(archive), "--name", deploymentName);
         } catch (Exception e) {
             throw new DeploymentException("Could not deploy " + archive.getName(), e);
         }
@@ -277,6 +281,19 @@ public class EmbeddedDeployableContainer implements DeployableContainer<Embedded
             correctedName = correctedName.substring(0, correctedName.lastIndexOf("."));
         }
         return correctedName;
+    }
+
+    /**
+     * Exports the ShrinkWrap {@link Archive} to a temporary file using NIO and
+     * returns its {@link URI} for the embedded GlassFish deployer.
+     */
+    private URI toUri(Archive<?> archive) throws IOException {
+        var temp = Files.createTempFile("arquillian-deploy-", ".tmp");
+        temp.toFile().deleteOnExit();
+        try (var in = archive.as(ZipExporter.class).exportAsInputStream()) {
+            Files.copy(in, temp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        return temp.toUri();
     }
 
     public void findServlets(HTTPContext httpContext, String[] webArchiveNames) throws GlassFishException {
