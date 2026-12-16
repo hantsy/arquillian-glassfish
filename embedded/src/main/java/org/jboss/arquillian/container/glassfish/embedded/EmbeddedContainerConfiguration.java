@@ -1,6 +1,6 @@
 /*
  * JBoss, Home of Professional Open Source
- * Copyright 2011, Red Hat Middleware LLC, and individual contributors
+ * Copyright 2010, Red Hat Middleware LLC, and individual contributors
  * by the @authors tag. See the copyright.txt in the distribution for a
  * full listing of individual contributors.
  *
@@ -17,6 +17,8 @@
 
 package org.jboss.arquillian.container.glassfish.embedded;
 
+import java.io.File;
+import java.net.URI;
 import java.util.Collections;
 import java.util.List;
 
@@ -28,23 +30,36 @@ import org.jboss.arquillian.container.spi.client.container.ContainerConfiguratio
  * properties needed to bootstrap GlassFish in-process are exposed; everything
  * else uses sensible defaults.
  *
- * @see ManagedContainerConfiguration
+ * @see org.jboss.arquillian.container.glassfish.managed.ManagedContainerConfiguration
  */
 public class EmbeddedContainerConfiguration implements ContainerConfiguration {
 
     private int bindHttpPort = 8181;
     private int bindHttpsPort = 8182;
-    private String installRoot;
     private String instanceRoot;
-    private String configurationXml;
+    private String installRoot;
     private boolean configurationReadOnly = true;
-    private boolean cleanup = true;
+    private String configurationXml;
     private String resourcesXml;
+    private boolean cleanup = true;
+
+    /**
+     * Validates the configuration properties.
+     *
+     * @throws ConfigurationException when a required property is missing or invalid
+     */
+    @Override
+    public void validate() throws ConfigurationException {
+        new GlassFishConfigProcessor().processConfig();
+    }
 
     public int getBindHttpPort() {
         return bindHttpPort;
     }
 
+    /**
+     * @param bindHttpPort the port number of the http-listener for the embedded GlassFish server
+     */
     public void setBindHttpPort(int bindHttpPort) {
         this.bindHttpPort = bindHttpPort;
     }
@@ -53,46 +68,64 @@ public class EmbeddedContainerConfiguration implements ContainerConfiguration {
         return bindHttpsPort;
     }
 
+    /**
+     * @param bindHttpsPort the port number of the https-listener for the embedded GlassFish server
+     */
     public void setBindHttpsPort(int bindHttpsPort) {
         this.bindHttpsPort = bindHttpsPort;
-    }
-
-    public String getInstallRoot() {
-        return installRoot;
-    }
-
-    public void setInstallRoot(String installRoot) {
-        this.installRoot = installRoot;
     }
 
     public String getInstanceRoot() {
         return instanceRoot;
     }
 
+    /**
+     * @param instanceRoot the instance root directory, the parent of the GlassFish server instance directory
+     */
     public void setInstanceRoot(String instanceRoot) {
         this.instanceRoot = instanceRoot;
     }
 
-    public String getConfigurationXml() {
-        return configurationXml;
+    public String getInstallRoot() {
+        return installRoot;
     }
 
-    public void setConfigurationXml(String configurationXml) {
-        this.configurationXml = configurationXml;
+    /**
+     * @param installRoot the GlassFish installation root directory
+     */
+    public void setInstallRoot(String installRoot) {
+        this.installRoot = installRoot;
     }
 
     public boolean isConfigurationReadOnly() {
         return configurationReadOnly;
     }
 
+    /**
+     * @param configurationReadOnly whether GlassFish should write back changes to the configuration file
+     */
     public void setConfigurationReadOnly(boolean configurationReadOnly) {
         this.configurationReadOnly = configurationReadOnly;
+    }
+
+    public String getConfigurationXml() {
+        return configurationXml;
+    }
+
+    /**
+     * @param configurationXml the location of the domain.xml configuration file
+     */
+    public void setConfigurationXml(String configurationXml) {
+        this.configurationXml = configurationXml;
     }
 
     public boolean isCleanup() {
         return cleanup;
     }
 
+    /**
+     * @param cleanup whether Arquillian should clean up the instance root on shutdown
+     */
     public void setCleanup(boolean cleanup) {
         this.cleanup = cleanup;
     }
@@ -101,53 +134,98 @@ public class EmbeddedContainerConfiguration implements ContainerConfiguration {
         return resourcesXml;
     }
 
+    /**
+     * @param resourcesXml a comma-separated list of GlassFish resources.xml files
+     */
     public void setResourcesXml(String resourcesXml) {
         this.resourcesXml = resourcesXml;
     }
 
     public List<String> getResourcesXmlList() {
         if (resourcesXml == null) {
-            return Collections.emptyList();
+            return List.of();
         }
-        List<String> resources = new java.util.ArrayList<>();
-        for (String resource : resourcesXml.split(",")) {
-            resources.add(resource.trim());
-        }
-        return resources;
+        return java.util.Arrays.stream(resourcesXml.split(","))
+            .map(String::trim)
+            .filter(resource -> !resource.isEmpty())
+            .toList();
     }
 
-    @Override
-    public void validate() throws ConfigurationException {
-        if (installRoot != null) {
-            java.io.File installRootPath = new java.io.File(installRoot);
+    /**
+     * Encapsulates the logic to verify and normalise the configuration properties.
+     * Mutates the enclosing {@link EmbeddedContainerConfiguration} instance.
+     */
+    class GlassFishConfigProcessor {
+
+        void processConfig() {
+            verifyInstallRoot();
+            verifyInstanceRoot();
+            verifyConfigurationXml();
+            verifyResourcesXml();
+        }
+
+        private void verifyInstallRoot() {
+            if (installRoot == null) {
+                return;
+            }
+            File installRootPath = new File(installRoot);
             if (!installRootPath.isDirectory()) {
                 throw new IllegalArgumentException(
                     "The installRoot property should be a directory. Instead, it was a file: " + installRoot);
             }
+            var requiredDirs = installRootPath.listFiles((dir, name) -> name.equals("domains") || name.equals("lib"));
+            if (requiredDirs == null || requiredDirs.length != 2) {
+                throw new IllegalArgumentException(
+                    "The GlassFish installRoot directory does not appear to be valid. "
+                        + "It does not contain the 'domains' and 'lib' sub-directories.");
+            }
         }
-        if (instanceRoot != null) {
-            java.io.File instanceRootPath = new java.io.File(instanceRoot);
+
+        private void verifyInstanceRoot() {
+            if (instanceRoot == null) {
+                return;
+            }
+            File instanceRootPath = new File(instanceRoot);
             if (!instanceRootPath.isDirectory()) {
                 throw new IllegalArgumentException(
                     "The instanceRoot property should be a directory. Instead, it was a file: " + instanceRoot);
             }
-        }
-        if (configurationXml != null) {
-            java.io.File configXmlFile = new java.io.File(configurationXml);
-            if (!configXmlFile.isAbsolute()) {
+            var requiredDirs = instanceRootPath.listFiles((dir, name) -> name.equals("config") || name.equals("docroot"));
+            if (requiredDirs == null || requiredDirs.length != 2) {
                 throw new IllegalArgumentException(
-                    "The configurationXml property should be absolute: " + configXmlFile);
-            }
-            if (!configXmlFile.exists()) {
-                throw new IllegalArgumentException(
-                    "The configurationXml property does not appear to be a valid file path: " + configXmlFile);
+                    "The GlassFish instanceRoot directory does not appear to be valid. "
+                        + "It should contain the 'config' and 'docroot' sub-directories.");
             }
         }
-        for (String resourceXml : getResourcesXmlList()) {
-            java.io.File resourcesXmlPath = new java.io.File(resourceXml);
-            if (!resourcesXmlPath.exists()) {
+
+        private void verifyConfigurationXml() {
+            if (configurationXml == null) {
+                return;
+            }
+            try {
+                var configXmlPath = new File(configurationXml);
+                if (!configXmlPath.exists()) {
+                    throw new IllegalArgumentException(
+                        "The configurationXml property does not appear to be a valid file path: " + configurationXml);
+                }
+                URI configXmlURI = configXmlPath.toURI();
+                if (!configXmlURI.isAbsolute()) {
+                    throw new IllegalArgumentException(
+                        "The configurationXml property should contain a URI scheme.");
+                }
+            } catch (IllegalArgumentException argEx) {
                 throw new IllegalArgumentException(
-                    "The resourcesXml property does not appear to be a valid file path: " + resourcesXmlPath);
+                    "A valid URI could not be composed from the provided configurationXml property.", argEx);
+            }
+        }
+
+        private void verifyResourcesXml() {
+            for (String resourceXml : getResourcesXmlList()) {
+                File resourcesXmlPath = new File(resourceXml);
+                if (!resourcesXmlPath.exists()) {
+                    throw new IllegalArgumentException(
+                        "The resourcesXml property does not appear to be a valid file path: " + resourceXml);
+                }
             }
         }
     }

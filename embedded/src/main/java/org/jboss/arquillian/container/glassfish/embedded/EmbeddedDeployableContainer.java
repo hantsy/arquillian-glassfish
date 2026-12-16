@@ -50,20 +50,14 @@ import org.jboss.shrinkwrap.api.spec.EnterpriseArchive;
 import org.jboss.shrinkwrap.api.spec.WebArchive;
 import org.jboss.shrinkwrap.descriptor.api.Descriptor;
 
-import static org.jboss.shrinkwrap.api.Filters.include;
-import static org.jboss.arquillian.container.glassfish.embedded.ShrinkWrapUtil.toURL;
-
 /**
  * Runs GlassFish Embedded in the test JVM, from the test class path, bootstrapped
  * directly through the official GlassFish embedded API
  * ({@link GlassFishRuntime#bootstrap()}, {@link GlassFishRuntime#newGlassFish(GlassFishProperties)}):
  * it boots at {@link #start}, and {@link #stop} stops it and shuts the runtime down,
  * so that it can start again in the same JVM.
- * <p>
- * Based on the OmniFish EE Arquillian GlassFish embedded container
- * (https://github.com/OmniFish-EE/arquillian-container-glassfish/tree/main/glassfish-embedded).
  *
- * @see ManagedDeployableContainer
+ * @see org.jboss.arquillian.container.glassfish.managed.ManagedDeployableContainer
  */
 public class EmbeddedDeployableContainer implements DeployableContainer<EmbeddedContainerConfiguration> {
 
@@ -118,8 +112,8 @@ public class EmbeddedDeployableContainer implements DeployableContainer<Embedded
         }
 
         try {
-            GlassFishRuntime bootstrap = GlassFishRuntime.bootstrap();
-            GlassFishProperties props = new GlassFishProperties();
+            var bootstrap = GlassFishRuntime.bootstrap();
+            var props = new GlassFishProperties();
 
             boolean setsHttpPort = !ownConfig || configuration.getBindHttpPort() != 0;
             if (setsHttpPort) {
@@ -225,7 +219,7 @@ public class EmbeddedDeployableContainer implements DeployableContainer<Embedded
         }
 
         try {
-            HTTPContext httpContext = new HTTPContext(ADDRESS, bindHttpPort);
+            var httpContext = new HTTPContext(ADDRESS, bindHttpPort);
 
             findServlets(httpContext, resolveWebArchiveNames(archive));
 
@@ -244,7 +238,7 @@ public class EmbeddedDeployableContainer implements DeployableContainer<Embedded
         if (archive instanceof WebArchive) {
             return new String[] {createDeploymentName(archive.getName())};
         } else if (archive instanceof EnterpriseArchive) {
-            List<String> deploymentNames = new ArrayList<>();
+            var deploymentNames = new ArrayList<String>();
             for (ArchivePath path : archive.getContent(org.jboss.shrinkwrap.api.Filters.include(".*\\.war")).keySet()) {
                 deploymentNames.add(createDeploymentName(path.get()));
             }
@@ -286,32 +280,28 @@ public class EmbeddedDeployableContainer implements DeployableContainer<Embedded
     }
 
     public void findServlets(HTTPContext httpContext, String[] webArchiveNames) throws GlassFishException {
-        WebContainer webContainer = glassfish.getService(WebContainer.class);
+        var webContainer = glassfish.getService(WebContainer.class);
         for (String deploymentName : webArchiveNames) {
-            for (VirtualServer server : webContainer.getVirtualServers()) {
+            for (var server : webContainer.getVirtualServers()) {
                 com.sun.enterprise.web.WebModule webModule = null;
 
                 for (Context serverContext : server.getContexts()) {
-                    if (serverContext instanceof com.sun.enterprise.web.WebModule) {
-                        if (((com.sun.enterprise.web.WebModule) serverContext).getID().startsWith(deploymentName)) {
-                            webModule = (com.sun.enterprise.web.WebModule) serverContext;
-                        }
+                    if (serverContext instanceof com.sun.enterprise.web.WebModule wm
+                        && wm.getID().startsWith(deploymentName)) {
+                        webModule = wm;
                     }
                 }
 
-                if (webModule == null) {
-                    if (server instanceof com.sun.enterprise.web.VirtualServer) {
-                        org.apache.catalina.Container child = ((com.sun.enterprise.web.VirtualServer) server).findChild("/" + deploymentName);
-                        if (child instanceof com.sun.enterprise.web.WebModule) {
-                            webModule = (com.sun.enterprise.web.WebModule) child;
-                        }
+                if (webModule == null && server instanceof com.sun.enterprise.web.VirtualServer vs) {
+                    var child = vs.findChild("/" + deploymentName);
+                    if (child instanceof com.sun.enterprise.web.WebModule wm2) {
+                        webModule = wm2;
                     }
                 }
 
                 if (webModule != null) {
-                    for (Map.Entry<String, ? extends ServletRegistration> servletRegistration :
-                        webModule.getServletRegistrations().entrySet()) {
-                        httpContext.add(new Servlet(servletRegistration.getKey(), webModule.getContextPath()));
+                    for (var entry : webModule.getServletRegistrations().entrySet()) {
+                        httpContext.add(new Servlet(entry.getKey(), webModule.getContextPath()));
                     }
                 }
             }
@@ -319,19 +309,17 @@ public class EmbeddedDeployableContainer implements DeployableContainer<Embedded
     }
 
     private String executeCommand(String command, String... parameterList) throws Throwable {
-        CommandRunner runner = glassfish.getCommandRunner();
-        CommandResult result = runner.run(command, parameterList);
+        var runner = glassfish.getCommandRunner();
+        var result = runner.run(command, parameterList);
 
         switch (result.getExitStatus()) {
-            case FAILURE:
-            case WARNING:
-                Throwable cause = result.getFailureCause();
+            case FAILURE, WARNING -> {
+                var cause = result.getFailureCause();
                 throw (cause != null) ? cause : new GlassFishException(command + " " + String.join(" ", parameterList)
                     + ": " + result.getOutput());
-            case SUCCESS:
-                log.log(Level.INFO, "command {0} parameters{1} result: {2}",
-                    new Object[]{command, parameterList, result.getOutput()});
-                break;
+            }
+            case SUCCESS -> log.log(Level.INFO, "command {0} parameters{1} result: {2}",
+                new Object[]{command, parameterList, result.getOutput()});
         }
         return result.getOutput();
     }
@@ -372,18 +360,18 @@ public class EmbeddedDeployableContainer implements DeployableContainer<Embedded
      * @throws LifecycleException when there is failure reading the configuration
      */
     private void readBindingHttpPort() throws LifecycleException {
-        String config = fetchAttribute("servers.server.server.config-ref");
+        var config = fetchAttribute("servers.server.server.config-ref");
 
-        List<String> virtualServers = fetchAttributes("configs.config." + config + ".http-service.virtual-server.*.id");
-        for (String virtualServer : virtualServers) {
-            if (virtualServer.equals("__asadmin")) {
+        var virtualServers = fetchAttributes("configs.config." + config + ".http-service.virtual-server.*.id");
+        for (var virtualServer : virtualServers) {
+            if ("__asadmin".equals(virtualServer)) {
                 continue;
             }
-            String networkListenerList = fetchAttribute("configs.config." + config + ".http-service.virtual-server."
+            var networkListenerList = fetchAttribute("configs.config." + config + ".http-service.virtual-server."
                 + virtualServer + ".network-listeners");
 
-            for (String networkListener : networkListenerList.split(",")) {
-                Integer listenPort = readNetworkListenerPort(config, networkListener.trim());
+            for (var networkListener : networkListenerList.split(",")) {
+                var listenPort = readNetworkListenerPort(config, networkListener.trim());
                 if (listenPort != null) {
                     bindHttpPort = listenPort;
                 }
@@ -392,40 +380,40 @@ public class EmbeddedDeployableContainer implements DeployableContainer<Embedded
     }
 
     private Integer readNetworkListenerPort(String config, String networkListener) throws LifecycleException {
-        boolean enabled = Boolean.parseBoolean(fetchAttribute("configs.config." + config
+        var enabled = Boolean.parseBoolean(fetchAttribute("configs.config." + config
             + ".network-config.network-listeners.network-listener." + networkListener + ".enabled"));
 
-        if (enabled) {
-            String protocol = fetchAttribute("configs.config." + config
-                + ".network-config.network-listeners.network-listener." + networkListener + ".protocol");
-            boolean securityEnabled = Boolean.parseBoolean(fetchAttribute("configs.config." + config
-                + ".network-config.protocols.protocol." + protocol + ".security-enabled"));
-
-            if (!securityEnabled) {
-                String portNum = fetchAttribute("configs.config." + config
-                    + ".network-config.network-listeners.network-listener." + networkListener + ".port");
-                Pattern sysProp = Pattern.compile(SYSTEM_PROPERTY_REGEX);
-                Matcher matcher = sysProp.matcher(portNum);
-                if (matcher.matches()) {
-                    String propertyName = matcher.group(1);
-                    portNum = fetchAttribute("configs.config." + config + ".system-property." + propertyName + ".value");
-                    return Integer.parseInt(portNum);
-                } else {
-                    return Integer.parseInt(portNum);
-                }
-            }
+        if (!enabled) {
+            return null;
         }
 
-        return null;
+        var protocol = fetchAttribute("configs.config." + config
+            + ".network-config.network-listeners.network-listener." + networkListener + ".protocol");
+        var securityEnabled = Boolean.parseBoolean(fetchAttribute("configs.config." + config
+            + ".network-config.protocols.protocol." + protocol + ".security-enabled"));
+
+        if (securityEnabled) {
+            return null;
+        }
+
+        var portNum = fetchAttribute("configs.config." + config
+            + ".network-config.network-listeners.network-listener." + networkListener + ".port");
+        var matcher = Pattern.compile(SYSTEM_PROPERTY_REGEX).matcher(portNum);
+        if (matcher.matches()) {
+            var propertyName = matcher.group(1);
+            portNum = fetchAttribute("configs.config." + config + ".system-property." + propertyName + ".value");
+            return Integer.parseInt(portNum);
+        }
+        return Integer.parseInt(portNum);
     }
 
     private List<String> fetchAttributes(String... parameterList) throws LifecycleException {
         try {
-            List<String> result = new ArrayList<>();
+            var result = new ArrayList<String>();
 
-            String[] lines = executeCommand("get", parameterList).split("\\n");
+            var lines = executeCommand("get", parameterList).split("\\n");
 
-            for (int ctr = 1; ctr < lines.length; ctr++) {
+            for (var ctr = 1; ctr < lines.length; ctr++) {
                 result.add(lines[ctr].split("=")[1]);
             }
 
