@@ -49,6 +49,14 @@
       <artifactId>jakarta.inject-api</artifactId>
       <scope>test</scope>
     </dependency>
+
+    <!-- GlassFish embedded runtime (for embedded container tests) -->
+    <dependency>
+      <groupId>org.glassfish.main.extras</groupId>
+      <artifactId>glassfish-embedded-all</artifactId>
+      <version>${glassfish.version}</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
@@ -274,6 +282,42 @@
       </build>
     </profile>
 
+    <!-- GlassFish Embedded (boots GlassFish in-process, no external server required) -->
+    <profile>
+      <id>embedded</id>
+      <dependencies>
+        <dependency>
+          <groupId>io.github.hantsy.arquillian</groupId>
+          <artifactId>arquillian-glassfish-embedded</artifactId>
+          <version>${project.version}</version>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <testResources>
+          <testResource>
+            <directory>src/test/resources</directory>
+          </testResource>
+          <testResource>
+            <directory>src/test/resources/arq-glassfish-embedded</directory>
+          </testResource>
+        </testResources>
+        <plugins>
+          <!-- Pass system properties to failsafe -->
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-failsafe-plugin</artifactId>
+            <configuration>
+              <argLine>--add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.naming/javax.naming.spi=ALL-UNNAMED</argLine>
+              <systemPropertyVariables>
+                <arquillian.launch>glassfish-embedded</arquillian.launch>
+              </systemPropertyVariables>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+
     <!-- GlassFish 8.x version override -->
     <profile>
       <id>v8</id>
@@ -281,6 +325,15 @@
         <glassfish.version>8.0.5</glassfish.version>
         <glassfish.home>${project.build.directory}/glassfish8</glassfish.home>
         <cargo.container.id>glassfish8x</cargo.container.id>
+      </properties>
+    </profile>
+
+    <!-- GlassFish 9.x version profile -->
+    <profile>
+      <id>v9</id>
+      <properties>
+        <glassfish.version>9.0.0-M4</glassfish.version>
+        <glassfish.home>${project.build.directory}/glassfish9</glassfish.home>
       </properties>
     </profile>
 
