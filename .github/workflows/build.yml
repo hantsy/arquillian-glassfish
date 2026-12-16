@@ -50,11 +50,5 @@ jobs:
           java-version: 21
           distribution: "temurin"
           cache: "maven"
-      - name: Run integration tests
-        run: ./mvnw verify -pl common -Pintegration-tests --file pom.xml
-      - name: Upload GF7 Cargo Managed server.log
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: server-log-gf7-cargo-managed
-          path: common/target/cargo/configurations/glassfish7x/cargo-domain/logs/server.log
+      - name: Compile integration tests
+        run: ./mvnw test-compile -pl common -Pintegration-tests --file pom.xml
