@@ -36,7 +36,7 @@ jobs:
           distribution: "temurin"
           cache: "maven"
       - name: Build with Maven (skip tests)
-        run: ./mvnw -B install -DskipTests -Dfailsafe.skip=true --file pom.xml
+        run: ./mvnw -B install -Dmaven.test.skip=true --file pom.xml
 
   integration-tests:
     needs: build
