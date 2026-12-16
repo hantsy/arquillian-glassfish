@@ -192,25 +192,29 @@ public class EmbeddedDeployableContainer implements DeployableContainer<Embedded
                 runtime = null;
             }
         }
-    }
 
-    /**
-     * With {@code cleanup}, delete the instance root GlassFish runs on when the
-     * JVM exits.
-     */
-    private void registerCleanup() {
-        String instanceRoot = System.getProperty("com.sun.aas.instanceRoot");
-        if (!cleanup || cleanupRegistered || instanceRoot == null) {
-            return;
-        }
-
-        cleanupRegistered = true;
-        File root = new File(instanceRoot);
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+        // Clean up instance root if configured
+        if (instanceRootToCleanup != null) {
+            File root = new File(instanceRootToCleanup);
             if (root.isDirectory()) {
                 deleteRecursive(root);
             }
-        }));
+            instanceRootToCleanup = null;
+        }
+    }
+
+    private String instanceRootToCleanup;
+
+    /**
+     * Records the instance root for cleanup on {@link #stop()}.
+     */
+    private void registerCleanup() {
+        String instanceRoot = System.getProperty("com.sun.aas.instanceRoot");
+        if (!cleanup || instanceRoot == null) {
+            return;
+        }
+
+        instanceRootToCleanup = instanceRoot;
     }
 
     @Override
