@@ -292,7 +292,7 @@ public class EmbeddedDeployableContainer implements DeployableContainer<Embedded
      * returns its {@link URI} for the embedded GlassFish deployer.
      */
     private URI toUri(Archive<?> archive) throws IOException {
-        var temp = Files.createTempFile("arquillian-deploy-", ".tmp");
+        var temp = Files.createTempFile("arquillian-deploy-", archive.getName());
         temp.toFile().deleteOnExit();
         try (var in = archive.as(ZipExporter.class).exportAsInputStream()) {
             Files.copy(in, temp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
