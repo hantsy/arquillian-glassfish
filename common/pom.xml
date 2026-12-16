@@ -9,7 +9,7 @@
   <modelVersion>4.0.0</modelVersion>
 
   <artifactId>arquillian-glassfish-common</artifactId>
-  <name>Arquillian Container GlassFish Common 8.x</name>
+  <name>Arquillian Container GlassFish Common 7.x</name>
 
   <dependencies>
     <!-- org.jboss.arquillian -->
@@ -57,7 +57,7 @@
             <version>1.10.30</version>
             <configuration>
               <container>
-                <containerId>glassfish8x</containerId>
+                <containerId>glassfish7x</containerId>
                 <artifactInstaller>
                   <groupId>org.glassfish.main.distributions</groupId>
                   <artifactId>glassfish</artifactId>
