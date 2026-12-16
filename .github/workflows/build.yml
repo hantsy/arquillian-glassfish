@@ -36,7 +36,7 @@ jobs:
           distribution: "temurin"
           cache: "maven"
       - name: Build with Maven (skip tests)
-        run: ./mvnw -B install -Dmaven.test.skip=true --file pom.xml
+        run: ./mvnw -B install -DskipTests --file pom.xml
 
   integration-tests:
     needs: build
@@ -50,5 +50,11 @@ jobs:
           java-version: 21
           distribution: "temurin"
           cache: "maven"
-      - name: Compile integration tests
-        run: ./mvnw test-compile -pl common -Pintegration-tests --file pom.xml
+      - name: Run integration tests
+        run: ./mvnw verify -pl common -Pintegration-tests --file pom.xml
+      - name: Upload GF7 Cargo Managed server.log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: server-log-gf7-cargo-managed
+          path: common/target/cargo/configurations/glassfish7x/cargo-domain/logs/server.log
