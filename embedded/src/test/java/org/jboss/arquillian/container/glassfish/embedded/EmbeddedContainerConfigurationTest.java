@@ -17,6 +17,7 @@
 
 package org.jboss.arquillian.container.glassfish.embedded;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -25,6 +26,18 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EmbeddedContainerConfigurationTest {
+
+    @AfterEach
+    void clearSystemProperties() {
+        System.clearProperty("glassfish.bindHttpPort");
+        System.clearProperty("glassfish.bindHttpsPort");
+        System.clearProperty("glassfish.instanceRoot");
+        System.clearProperty("glassfish.installRoot");
+        System.clearProperty("glassfish.configurationReadOnly");
+        System.clearProperty("glassfish.configurationXml");
+        System.clearProperty("glassfish.resourcesXml");
+        System.clearProperty("glassfish.cleanup");
+    }
 
     @Test
     void shouldUseDefaultValuesWhenNotSet() {
@@ -42,17 +55,17 @@ class EmbeddedContainerConfigurationTest {
     }
 
     @Test
-    void shouldReadValuesFromSetters() {
-        var config = new EmbeddedContainerConfiguration();
+    void shouldReadValuesFromSystemProperties() {
+        System.setProperty("glassfish.bindHttpPort", "8080");
+        System.setProperty("glassfish.bindHttpsPort", "8443");
+        System.setProperty("glassfish.installRoot", "/opt/glassfish8");
+        System.setProperty("glassfish.instanceRoot", "/opt/glassfish8/domains/domain1");
+        System.setProperty("glassfish.configurationReadOnly", "false");
+        System.setProperty("glassfish.configurationXml", "/opt/glassfish8/domains/domain1/config/domain.xml");
+        System.setProperty("glassfish.resourcesXml", "/opt/glassfish8/domains/domain1/config/glassfish-resources.xml");
+        System.setProperty("glassfish.cleanup", "false");
 
-        config.setBindHttpPort(8080);
-        config.setBindHttpsPort(8443);
-        config.setInstallRoot("/opt/glassfish8");
-        config.setInstanceRoot("/opt/glassfish8/domains/domain1");
-        config.setConfigurationReadOnly(false);
-        config.setConfigurationXml("/opt/glassfish8/domains/domain1/config/domain.xml");
-        config.setResourcesXml("/opt/glassfish8/domains/domain1/config/glassfish-resources.xml");
-        config.setCleanup(false);
+        var config = new EmbeddedContainerConfiguration();
 
         assertEquals(8080, config.getBindHttpPort());
         assertEquals(8443, config.getBindHttpsPort());

@@ -29,19 +29,22 @@ import org.jboss.arquillian.container.spi.client.container.ContainerConfiguratio
  * Minimal configuration for the embedded GlassFish container. Only the
  * properties needed to bootstrap GlassFish in-process are exposed; everything
  * else uses sensible defaults.
+ * <p>
+ * Properties are read from system properties by default, matching the
+ * behaviour of {@link org.jboss.arquillian.container.glassfish.managed.ManagedContainerConfiguration}.
  *
  * @see org.jboss.arquillian.container.glassfish.managed.ManagedContainerConfiguration
  */
 public class EmbeddedContainerConfiguration implements ContainerConfiguration {
 
-    private int bindHttpPort = 8181;
-    private int bindHttpsPort = 8182;
-    private String instanceRoot;
-    private String installRoot;
-    private boolean configurationReadOnly = true;
-    private String configurationXml;
-    private String resourcesXml;
-    private boolean cleanup = true;
+    private int bindHttpPort = Integer.parseInt(System.getProperty("glassfish.bindHttpPort", "8181"));
+    private int bindHttpsPort = Integer.parseInt(System.getProperty("glassfish.bindHttpsPort", "8182"));
+    private String instanceRoot = System.getProperty("glassfish.instanceRoot");
+    private String installRoot = System.getProperty("glassfish.installRoot");
+    private boolean configurationReadOnly = Boolean.parseBoolean(System.getProperty("glassfish.configurationReadOnly", "true"));
+    private String configurationXml = System.getProperty("glassfish.configurationXml");
+    private String resourcesXml = System.getProperty("glassfish.resourcesXml");
+    private boolean cleanup = Boolean.parseBoolean(System.getProperty("glassfish.cleanup", "true"));
 
     /**
      * Validates the configuration properties.
