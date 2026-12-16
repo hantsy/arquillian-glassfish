@@ -325,7 +325,6 @@
       <properties>
         <glassfish.version>9.0.0-M4</glassfish.version>
         <glassfish.home>${project.build.directory}/glassfish9</glassfish.home>
-        <cargo.container.id>glassfish8x</cargo.container.id>
       </properties>
     </profile>
 
