@@ -192,3 +192,31 @@ jobs:
         with:
           name: server-log-gf9-remote
           path: integration-tests/target/glassfish9/glassfish/domains/domain1/logs/server.log
+
+  embedded-v8:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          java-version: 21
+          distribution: "temurin"
+          cache: "maven"
+      - name: Run GlassFish Embedded Tests (v8)
+        run: ./mvnw -B verify -pl integration-tests -am -Pembedded,v8 --file pom.xml
+
+  embedded-v9:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          java-version: 21
+          distribution: "temurin"
+          cache: "maven"
+      - name: Run GlassFish Embedded Tests (v9)
+        run: ./mvnw -B verify -pl integration-tests -am -Pembedded,v9 --file pom.xml
