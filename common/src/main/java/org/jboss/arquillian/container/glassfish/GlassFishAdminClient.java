@@ -15,8 +15,12 @@
  * limitations under the License.
  */
 
+/**
+ * @author Z.Paulovics
+ */
 package org.jboss.arquillian.container.glassfish;
 
+import org.jboss.arquillian.container.glassfish.client.*;
 import org.jboss.arquillian.container.spi.client.container.DeploymentException;
 import org.jboss.arquillian.container.spi.client.container.LifecycleException;
 import org.jboss.arquillian.container.spi.client.protocol.metadata.HTTPContext;
@@ -25,70 +29,34 @@ import org.jboss.arquillian.container.spi.client.protocol.metadata.Servlet;
 import org.jboss.shrinkwrap.api.Archive;
 import org.jboss.shrinkwrap.api.exporter.ZipExporter;
 
-import jakarta.ws.rs.client.Client;
-import jakarta.ws.rs.client.ClientBuilder;
-import jakarta.ws.rs.client.Entity;
-import jakarta.ws.rs.client.Invocation.Builder;
-import jakarta.ws.rs.core.MediaType;
-import jakarta.ws.rs.core.Response;
-import org.glassfish.admin.rest.client.RestClient;
-import org.glassfish.admin.rest.client.RestResponse;
-
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.util.ArrayList;
-import java.util.Base64;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.stream.Collectors;
-
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
+import java.util.regex.Pattern;
 
 /**
- * Single entry point for the GlassFish admin API. It encapsulates the
+ * Single entry point for the GlassFish admin REST API. It encapsulates the
  * server topology discovery, the deployment/undeployment of ShrinkWrap
  * {@link Archive}s and the DAS health check.
- * <p>
- * All administration calls are delegated to the official GlassFish admin REST
- * client ({@link RestClient} from {@code org.glassfish.main.admin:rest-client}),
- * which {@link GlassFishAdminClient} uses (composition) rather than extends.
- * The {@link RestClient} supplies the connection configuration and the base
- * admin URL; a JAX-RS {@link Client} performs the actual admin REST requests.
  * <p>
  * Extracted from the GlassFish 3.1 remote container.
  */
 public class GlassFishAdminClient {
 
     /**
-     * Admin Server key for the admin request.
+     * Admin Server key for the REST request.
      */
     public static final String ADMINSERVER = "server";
 
     private static final String WEBMODULE = "WebModule";
     private static final String SERVLET = "Servlet";
     private static final String RUNNING_STATUS = "RUNNING";
-    private static final String OPERATION_DELETE = "__deleteoperation";
-
-    private static final Logger log = Logger.getLogger(GlassFishAdminClient.class.getName());
-
-    /**
-     * The official GlassFish admin REST client (used, not extended).
-     */
-    private final RestClient restClient;
-
-    /**
-     * JAX-RS client used to issue the admin REST requests.
-     */
-    private final Client httpClient;
 
     private final String target;
 
@@ -98,31 +66,11 @@ public class GlassFishAdminClient {
 
     private final GlassFishContainerConfiguration configuration;
 
+    private ServerStrategy serverInstance = null;
+
+    private final GlassFishRestClient restClient;
+
     private NodeAddress nodeAddress = null;
-
-    /**
-     * GlassFish admin client constructor. Builds an official {@link RestClient}
-     * for the configured DAS and a JAX-RS client for the admin REST requests.
-     */
-    public GlassFishAdminClient(GlassFishContainerConfiguration configuration) {
-        this.configuration = configuration;
-        this.target = configuration.getTarget();
-
-        String scheme = configuration.isAdminHttps() ? "https://" : "http://";
-        DASUrl = scheme + configuration.getAdminHost() + ":" + configuration.getAdminPort();
-
-        // Use (not extend) the official GlassFish admin REST client for connection config + base URL.
-        this.restClient = new RestClient(
-            configuration.getAdminHost(),
-            configuration.getAdminPort(),
-            configuration.isAdminHttps(),
-            configuration.getAdminUser(),
-            configuration.getAdminPassword());
-        // RestClient.getRestUrl() returns http(s)://host:port/management/domain
-        this.adminBaseUrl = restClient.getRestUrl();
-
-        this.httpClient = buildHttpClient(configuration);
-    }
 
     /**
      * Package-private setter for testing. Allows tests to set a mock node address
@@ -132,72 +80,46 @@ public class GlassFishAdminClient {
         this.nodeAddress = nodeAddress;
     }
 
+    private int majorVersion = 6;
+    private int minorVersion;
+
+    // private String deploymentName;
+
+    private static final Logger log = Logger.getLogger(GlassFishAdminClient.class.getName());
+
+    // GlassFish admin client constructor
+    public GlassFishAdminClient(GlassFishContainerConfiguration configuration) {
+        this(configuration, createRestClient(configuration));
+    }
+
     /**
-     * Builds a JAX-RS client configured to trust the GlassFish admin listener's
-     * self-signed certificate and to authenticate with HTTP Basic when credentials
-     * are provided.
+     * Package-private constructor for testing with a mock {@link GlassFishRestClient}.
      */
-    private Client buildHttpClient(GlassFishContainerConfiguration configuration) {
-        ClientBuilder builder = ClientBuilder.newBuilder()
-            .sslContext(createTrustAllSslContext());
-        String user = configuration.getAdminUser();
-        String password = configuration.getAdminPassword();
-        if (user != null) {
-            String credentials = user + ":" + (password != null ? password : "");
-            String encoded = Base64.getEncoder().encodeToString(credentials.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            builder.register(new AuthFilter(encoded));
-        }
-        return builder.build();
+    GlassFishAdminClient(GlassFishContainerConfiguration configuration, GlassFishRestClient restClient) {
+        this.configuration = configuration;
+        this.target = configuration.getTarget();
+
+        String scheme = configuration.isAdminHttps() ? "https://" : "http://";
+        DASUrl = scheme + configuration.getAdminHost() + ":" + configuration.getAdminPort();
+        adminBaseUrl = DASUrl + "/management/domain";
+
+        this.restClient = restClient;
     }
 
-    private static SSLContext createTrustAllSslContext() {
-        try {
-            SSLContext sslContext = SSLContext.getInstance("TLS");
-            sslContext.init(null, new TrustManager[] {
-                new X509TrustManager() {
-                    @Override
-                    public X509Certificate[] getAcceptedIssuers() {
-                        return new X509Certificate[0];
-                    }
-
-                    @Override
-                    public void checkClientTrusted(X509Certificate[] certs, String authType) {
-                        // trust all clients
-                    }
-
-                    @Override
-                    public void checkServerTrusted(X509Certificate[] certs, String authType) {
-                        // trust all servers
-                    }
-                }
-            }, new SecureRandom());
-            return sslContext;
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to configure trust-all SSL context", e);
-        }
+    private static GlassFishRestClient createRestClient(GlassFishContainerConfiguration configuration) {
+        String scheme = configuration.isAdminHttps() ? "https://" : "http://";
+        String url = scheme + configuration.getAdminHost() + ":" + configuration.getAdminPort() + "/management/domain";
+        return new GlassFishRestClient(url,
+            configuration.getAdminUser(), configuration.getAdminPassword(),
+            configuration.isDebugRequests());
     }
 
     /**
-     * Adds the HTTP Basic authorization header when credentials are configured.
-     */
-    private static class AuthFilter implements jakarta.ws.rs.client.ClientRequestFilter {
-        private final String encoded;
-
-        AuthFilter(String encoded) {
-            this.encoded = encoded;
-        }
-
-        @Override
-        public void filter(jakarta.ws.rs.client.ClientRequestContext requestContext) {
-            requestContext.getHeaders().add("Authorization", "Basic " + encoded);
-        }
-    }
-
-    /**
-     * Start-up the client and discover the target node address.
+     * Start-up the server
      * <p>
-     * Resolves the target (admin server, standalone instance or cluster), finds an instance
-     * with {@code RUNNING} status and records its node address (host + HTTP/HTTPS ports).
+     * -   Get the node addresses list associated with the target -   Pull the server instances
+     * status form mgm API -   In case of cluster tries to fund an instance which has RUNNING
+     * status
      */
     public void start() throws LifecycleException {
         try {
@@ -205,30 +127,91 @@ public class GlassFishAdminClient {
             try {
                 standaloneServers = getServersList();
             } catch (Exception ch) {
-                throw new RuntimeException(
+                throw new GlassFishClientException(
                     "Could not connect to DAS on: " + getDASUrl() + " | " + ch);
             }
 
-            if (ADMINSERVER.equals(target)) {
-                // Admin Server must be running, otherwise we cannot be here
-                List<NodeAddress> nodeAddressList = getAdminServerNodeAddressList();
-                this.nodeAddress = nodeAddressList.getFirst();
-            } else if (standaloneServers.containsKey(target)) {
-                List<NodeAddress> nodeAddressList = getStandaloneServerNodeAddressList();
-                this.nodeAddress = runningInstanceFilter(nodeAddressList);
+            if (ADMINSERVER.equals(getTarget())) {
+                serverInstance = new AdminServer();
+            } else if (standaloneServers.containsKey(getTarget())) {
+                serverInstance = new StandaloneServer();
             } else {
-                Map<String, String> clusters = getClustersList();
-                if (clusters == null || !clusters.containsKey(target)) {
-                    throw new RuntimeException(
-                        "The target property: " + target + " is not a valid target");
+                var clusters = getClustersList();
+                if (clusters == null || !clusters.containsKey(getTarget())) {
+                    throw new GlassFishClientException(
+                        "The target property: " + getTarget() + " is not a valid target");
                 }
-                List<NodeAddress> nodeAddressList = getClusterServerNodeAddressList();
+                serverInstance = new ClusterServer();
+            }
+
+            setGlassFishVersion();
+
+            // Fetch the HOST address & HTTP port info from the DAS server
+            List<NodeAddress> nodeAddressList = serverInstance.getNodeAddressList();
+
+            if (ADMINSERVER.equals(configuration.getTarget())) {
+                // Admin Server must running, otherwise we can not be here
+                this.nodeAddress = nodeAddressList.getFirst();
+            } else {
+                // Returns the nodeAddress if the target instance status is RUNNING
+                // In case of cluster, returns the first RUNNING instance (if any) from the list
                 this.nodeAddress = runningInstanceFilter(nodeAddressList);
             }
-        } catch (RuntimeException e) {
+        } catch (GlassFishClientException e) {
             log.log(Level.SEVERE, "Startup failure", e);
             throw new LifecycleException(e.getMessage());
         }
+    }
+
+    private void setGlassFishVersion() {
+        var versionResponse = restClient.getVersion();
+        if (versionResponse != null && versionResponse.versionNumber() != null) {
+            String version = versionResponse.versionNumber();
+            String[] parts = version.split("\\.");
+            if (parts.length > 0) {
+                try {
+                    majorVersion = Integer.parseInt(parts[0]);
+                } catch (NumberFormatException ignore) {
+                    log.info("Exception getting major version for: " + version);
+                }
+            }
+            if (parts.length > 1) {
+                try {
+                    minorVersion = Integer.parseInt(parts[1]);
+                } catch (NumberFormatException ignore) {
+                    log.info("Exception getting minor version for: " + version);
+                }
+            }
+        }
+    }
+
+    /**
+     * Filtering on the status of the instances -	If the standalone server instance status is
+     * RUNNING, returns the nodeAddress, but throws an exception otherwise. -	In case of cluster,
+     * returns the first RUNNING instance from the list, but throws an exception if can not find
+     * any.
+     *
+     * @param nodeAddressList - list of server node addresses
+     * @return nodeAddress - if any has RUNNING status
+     */
+    private NodeAddress runningInstanceFilter(List<NodeAddress> nodeAddressList) {
+        var instanceList = restClient.getInstanceList();
+
+        String instanceStatus = null;
+        for (var instance : instanceList) {
+            for (var node : nodeAddressList) {
+                if (instance.name().equals(node.serverName())) {
+                    instanceStatus = instance.status();
+                    if (RUNNING_STATUS.equals(instanceStatus)) {
+                        return node;
+                    }
+                }
+            }
+        }
+
+        throw new GlassFishClientException(nodeAddressList.size() == 1
+            ? "The " + nodeAddressList.getFirst().serverName() + " server-instance status is: " + instanceStatus
+            : "Could not fund any instance with RUNNING status in cluster: " + getTarget());
     }
 
     /**
@@ -241,47 +224,20 @@ public class GlassFishAdminClient {
     public ProtocolMetaData deploy(Archive<?> archive) throws DeploymentException {
         Objects.requireNonNull(archive, "archive must not be null");
         final String archiveName = archive.getName();
-        String deploymentName = extractDeploymentName(archiveName);
+        final String deploymentName = extractDeploymentName(archiveName);
+        InputStream archiveData = archive.as(ZipExporter.class).exportAsInputStream();
         final ProtocolMetaData protocolMetaData = new ProtocolMetaData();
-        try (InputStream archiveData = archive.as(ZipExporter.class).exportAsInputStream()) {
-            // Build the multipart/form-data deployment request
-            org.glassfish.jersey.media.multipart.FormDataMultiPart multiPart =
-                new org.glassfish.jersey.media.multipart.FormDataMultiPart();
-            multiPart.bodyPart(new org.glassfish.jersey.media.multipart.FormDataBodyPart(
-                "id", archiveData, MediaType.APPLICATION_OCTET_STREAM_TYPE));
-            multiPart.bodyPart(new org.glassfish.jersey.media.multipart.FormDataBodyPart(
-                "name", deploymentName));
-            multiPart.bodyPart(new org.glassfish.jersey.media.multipart.FormDataBodyPart(
-                "target", target));
-            addOptionalPart(multiPart, "libraries", configuration.getLibraries());
-            addOptionalPart(multiPart, "properties", configuration.getProperties());
-            if ("osgi".equals(configuration.getType())) {
-                multiPart.bodyPart(new org.glassfish.jersey.media.multipart.FormDataBodyPart(
-                    "type", "osgi"));
-            }
-
-            RestResponse response = post(adminBaseUrl + "/applications/application",
-                Entity.entity(multiPart, MediaType.MULTIPART_FORM_DATA_TYPE));
-
-            String deployedName = null;
-            Map<String, String> props = response.getProperties();
-            if (props != null) {
-                deployedName = props.get("name");
-            }
-            if (deployedName == null) {
-                Map<String, Object> extra = response.getExtraProperties();
-                if (extra != null && extra.containsKey("name")) {
-                    deployedName = String.valueOf(extra.get("name"));
-                }
-            }
-            if (deployedName != null && !deployedName.isBlank() && !deployedName.equals(deploymentName)) {
-                // GlassFish may rename the application; keep tracking the real name.
-                deploymentName = deployedName;
-            }
-
+        try {
+            DeployApplicationRequest request = DeployApplicationRequest
+                .builder(archiveName, archiveData, deploymentName, configuration.getTarget())
+                .libraries(configuration.getLibraries())
+                .properties(configuration.getProperties())
+                .type(configuration.getType())
+                .build();
+            restClient.deployApplication(request);
             HTTPContext httpContext = doDeploy(deploymentName);
             protocolMetaData.addContext(httpContext);
-        } catch (IOException | RuntimeException e) {
+        } catch (GlassFishClientException | IOException e) {
             throw new DeploymentException("Could not deploy " + archiveName, e);
         }
         return protocolMetaData;
@@ -295,11 +251,12 @@ public class GlassFishAdminClient {
      */
     public void undeploy(Archive<?> archive) throws DeploymentException {
         Objects.requireNonNull(archive, "archive must not be null");
-        String deploymentName = extractDeploymentName(archive.getName());
+        String archiveName = archive.getName();
+        String deploymentName = extractDeploymentName(archiveName);
         try {
             doUndeploy(deploymentName);
-        } catch (RuntimeException e) {
-            throw new DeploymentException("Could not undeploy " + deploymentName, e);
+        } catch (GlassFishClientException e) {
+            throw new DeploymentException("Could not undeploy " + archiveName, e);
         }
     }
 
@@ -315,23 +272,18 @@ public class GlassFishAdminClient {
         String contextRoot = getApplicationContextRoot(name);
 
         try {
-            RestResponse response = get(adminBaseUrl + "/applications/application/" + name
-                + "/list-sub-components");
-            Map<String, Object> properties = response.getExtraProperties();
-            if (properties != null) {
-                for (Map.Entry<String, Object> entry : properties.entrySet()) {
-                    String componentName = entry.getKey();
-                    Object value = entry.getValue();
-                    if (WEBMODULE.equals(value)) {
-                        // For EARs: resolve the web module's context root from children
-                        contextRoot = resolveWebModuleContextRoot(componentName, response.getChildren());
-                        resolveWebModuleSubComponents(name, componentName, contextRoot, httpContext);
-                    } else if (SERVLET.equals(value)) {
-                        httpContext.add(new Servlet(componentName, contextRoot));
-                    }
+            var response = restClient.getSubComponents(name);
+            for (var entry : response.properties().entrySet()) {
+                String componentName = entry.getKey();
+                if (WEBMODULE.equals(entry.getValue())) {
+                    // For EARs: resolve the web module's context root from children
+                    contextRoot = resolveWebModuleContextRoot(componentName, response.children());
+                    resolveWebModuleSubComponents(name, componentName, contextRoot, httpContext);
+                } else if (SERVLET.equals(entry.getValue())) {
+                    httpContext.add(new Servlet(componentName, contextRoot));
                 }
             }
-        } catch (RuntimeException e) {
+        } catch (GlassFishClientException e) {
             // list-sub-components may fail for EAR deployments where the module
             // name doesn't match the application name, or for apps without
             // web modules (EJB JARs, EARs without WARs).
@@ -341,6 +293,8 @@ public class GlassFishAdminClient {
         if (httpContext.getServlets().isEmpty()) {
             // Fallback: add the context root as a placeholder servlet so that
             // Arquillian can construct a base URI even without discovered servlets.
+            // This is sufficient for testable=false tests which just need the
+            // host, port, and context root to reach the deployed application.
             httpContext.add(new Servlet(name, contextRoot));
         }
 
@@ -349,60 +303,42 @@ public class GlassFishAdminClient {
 
     /**
      * Resolve a web module's context root from the children list.
+     * Each child has a parsed {@link SubComponents.ModuleInfo} with the
+     * {@code moduleArchiveURI:moduleType:contextRoot} parsed from the API response.
      */
-    private String resolveWebModuleContextRoot(String componentName, List<?> children) {
-        if (children == null) {
-            throw new RuntimeException("Could not resolve web-module context root for " + componentName);
-        }
-        for (Object child : children) {
-            if (child instanceof Map) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> childMap = (Map<String, Object>) child;
-                String archiveURI = (String) childMap.get("moduleArchiveURI");
-                if (archiveURI != null && archiveURI.startsWith(componentName)) {
-                    return resolveContextRoot(childMap);
-                }
+    private String resolveWebModuleContextRoot(String componentName, List<SubComponents.ModuleInfo> children) {
+        for (var mi : children) {
+            if (mi.moduleArchiveURI() != null
+                && mi.moduleArchiveURI().startsWith(componentName)) {
+                return mi.resolveContextRoot();
             }
         }
-        throw new RuntimeException("Could not resolve web-module context root for " + componentName);
+        throw new GlassFishClientException("Could not resolve web-module context root for " + componentName);
     }
 
     /**
      * Query the sub-components of a web module within an EAR and add its servlets.
      */
-    private void resolveWebModuleSubComponents(String appName, String module, String context,
-        HTTPContext httpContext) {
-        RestResponse response = get(adminBaseUrl + "/applications/application/" + appName
-            + "/list-sub-components?appname=" + appName + "&id=" + module + "&type=servlets");
-        Map<String, Object> properties = response.getExtraProperties();
-        if (properties != null) {
-            for (Map.Entry<String, Object> entry : properties.entrySet()) {
-                httpContext.add(new Servlet(entry.getKey(), context));
-            }
+    private void resolveWebModuleSubComponents(String appName, String module, String context, HTTPContext httpContext) {
+        var response = restClient.getSubComponents(appName, module, "servlets");
+        for (var entry : response.properties().entrySet()) {
+            httpContext.add(new Servlet(entry.getKey(), context));
         }
     }
 
     private void doUndeploy(String name) {
-        org.glassfish.jersey.media.multipart.FormDataMultiPart multiPart =
-            new org.glassfish.jersey.media.multipart.FormDataMultiPart();
-        multiPart.bodyPart(new org.glassfish.jersey.media.multipart.FormDataBodyPart(
-            "target", target));
-        multiPart.bodyPart(new org.glassfish.jersey.media.multipart.FormDataBodyPart(
-            "operation", OPERATION_DELETE));
-        post(adminBaseUrl + "/applications/application/" + name,
-            Entity.entity(multiPart, MediaType.MULTIPART_FORM_DATA_TYPE));
+        try {
+            restClient.undeployApplication(name, configuration.getTarget());
+        } catch (IOException e) {
+            throw new GlassFishClientException(e);
+        }
     }
 
     /**
      * Verify if the DAS is running or not.
      */
     public boolean isDASRunning() {
-        try {
-            get("");
-            return true;
-        } catch (RuntimeException e) {
-            return false;
-        }
+        return restClient.isDASRunning();
     }
 
     /**
@@ -411,23 +347,29 @@ public class GlassFishAdminClient {
      * @return map of standalone servers
      */
     private Map<String, String> getServersList() {
-        RestResponse response = get(adminBaseUrl + "/servers/server");
-        return asStringMap(response, "server");
+        return restClient.getServersList().servers();
     }
 
     private Map<String, String> getClustersList() {
-        RestResponse response = get(adminBaseUrl + "/clusters/cluster");
-        return asStringMap(response, "cluster");
+        return restClient.getClustersList().clusters();
     }
 
     private String getApplicationContextRoot(String name) {
-        RestResponse response = get(adminBaseUrl + "/applications/application/" + name);
-        Map<String, String> properties = response.getProperties();
-        if (properties != null && properties.get("contextRoot") != null) {
-            return properties.get("contextRoot");
+        var info = restClient.getApplicationAttributes(name);
+        if (info != null && info.contextRoot() != null) {
+            return info.contextRoot();
         }
-        // Fallback: for EARs the context root is per-module, not on the app itself.
+        // Fallback: for EARs the context root is per-module, not on the app
+        // itself. Use "/" + name which is GlassFish's default convention.
         return "/" + name;
+    }
+
+    private GlassFishContainerConfiguration getConfiguration() {
+        return configuration;
+    }
+
+    private String getTarget() {
+        return target;
     }
 
     /**
@@ -446,7 +388,7 @@ public class GlassFishAdminClient {
      * @param archiveName - name of the archive
      * @return deployment name
      */
-    String extractDeploymentName(String archiveName) {
+    private String extractDeploymentName(String archiveName) {
         String correctedName = archiveName;
         if (correctedName.startsWith("/")) {
             correctedName = correctedName.substring(1);
@@ -457,435 +399,187 @@ public class GlassFishAdminClient {
         return correctedName;
     }
 
-    // ----------------------------------------------------------------------
-    // Server topology discovery
-    // ----------------------------------------------------------------------
+    /**
+     * The GoF Strategy pattern is used to implement specific algorithm by server type (Admin,
+     * Standalone or Clustered server)
+     */
+    abstract class ServerStrategy {
 
-    private List<NodeAddress> getAdminServerNodeAddressList() {
-        String nodeHost = configuration.getAdminHost();
-        // Retry getting the server attributes: the admin server hasn't started yet.
-        ServerAttributes serverAttributes = null;
-        int count = 10;
-        while ((serverAttributes == null || serverAttributes.configRef == null) && count-- > 0) {
+        /**
+         * Address list of the node(s) on GlassFish Appserver
+         */
+        private List<NodeAddress> nodes = new ArrayList<>();
+
+        protected GlassFishAdminClient adminClient;
+
+        protected ServerStrategy() {
+        }
+
+        protected List<NodeAddress> getNodes() {
+            return nodes;
+        }
+
+        protected void setNodes(List<NodeAddress> nodes) {
+            this.nodes = nodes;
+        }
+
+        protected void addNode(NodeAddress node) {
+            nodes.add(node);
+        }
+
+        protected GlassFishAdminClient getAdminClient() {
+            return adminClient;
+        }
+
+        protected abstract List<NodeAddress> getNodeAddressList();
+
+        protected String getHostAddress(ServerAttribute serverAttributes) {
+            String nodeHost = restClient.getNodeConfig(serverAttributes.nodeRef()).nodeHost();
+            if (nodeHost.equals("localhost")) {
+                nodeHost = configuration.getAdminHost();
+            }
+            return nodeHost;
+        }
+
+        protected List<String> getVirtualServers(String configRef, String targetName) {
+            return restClient.getVirtualServers(configRef, targetName);
+        }
+
+        protected List<String> getNetworkListeners(String configRef, List<String> virtualServers) {
+            return virtualServers.stream()
+                .flatMap(vs -> restClient.getVirtualServerAttributes(configRef, vs).networkListeners().stream())
+                .toList();
+        }
+
+        protected String getActiveHttpPort(String configRef, List<String> networkListeners, boolean secure) {
+            return networkListeners.stream()
+                .map(nl -> restClient.getListenerAttributes(configRef, nl))
+                .filter(l -> l.enabled())
+                .filter(l -> secure == isSecureProtocol(configRef, l.protocol()))
+                .map(NetworkListenerAttribute::port)
+                .findFirst()
+                .orElse(null);
+        }
+
+        protected boolean isSecureProtocol(String configRef, String protocolName) {
+            return restClient.getProtocolAttributes(configRef, protocolName).securityEnabled();
+        }
+
+        protected int getPortValue(String configRef, String serverName, String portNum) {
             try {
-                Thread.sleep(1000);
-            } catch (InterruptedException ignore) {
-            }
-            serverAttributes = getServerAttributes(ADMINSERVER);
-        }
-        if (serverAttributes == null || serverAttributes.configRef == null) {
-            throw new RuntimeException("Could not retrieve admin server attributes after retries");
-        }
-
-        String configRef = serverAttributes.configRef;
-        List<String> virtualServers = getVirtualServers(configRef, ADMINSERVER);
-        List<String> networkListeners = getNetworkListeners(configRef, virtualServers);
-        String httpPortNum = getActiveHttpPort(configRef, networkListeners, false);
-        String httpsPortNum = getActiveHttpPort(configRef, networkListeners, true);
-
-        int httpPort = getPortValue(configRef, ADMINSERVER, httpPortNum);
-        int httpsPort = httpsPortNum != null ? getPortValue(configRef, ADMINSERVER, httpsPortNum) : -1;
-        return List.of(new NodeAddress(ADMINSERVER, nodeHost, httpPort, httpsPort));
-    }
-
-    private List<NodeAddress> getStandaloneServerNodeAddressList() {
-        ServerAttributes serverAttributes = getServerAttributes(target);
-        String nodeHost = getHostAddress(serverAttributes);
-        String configRef = serverAttributes.configRef;
-
-        List<String> virtualServers = getVirtualServers(configRef, target);
-        List<String> networkListeners = getNetworkListeners(configRef, virtualServers);
-        String httpPortNum = getActiveHttpPort(configRef, networkListeners, false);
-        String httpsPortNum = getActiveHttpPort(configRef, networkListeners, true);
-
-        int httpPort = getPortValue(configRef, target, httpPortNum);
-        int httpsPort = httpsPortNum != null ? getPortValue(configRef, target, httpsPortNum) : -1;
-        return List.of(new NodeAddress(target, nodeHost, httpPort, httpsPort));
-    }
-
-    private List<NodeAddress> getClusterServerNodeAddressList() {
-        ClusterAttributes clusterAttributes = getClusterAttributes(target);
-        Map<String, InstanceInfo> serverInstances = getServerInstances(target);
-        String configRef = clusterAttributes.configRef;
-
-        List<String> virtualServers = getVirtualServers(configRef, target);
-        List<String> networkListeners = getNetworkListeners(configRef, virtualServers);
-        String httpPortNum = getActiveHttpPort(configRef, networkListeners, false);
-        String httpsPortNum = getActiveHttpPort(configRef, networkListeners, true);
-
-        return serverInstances.keySet().stream()
-            .map(serverName -> {
-                ServerAttributes attrs = getServerAttributes(serverName);
-                String host = getHostAddress(attrs);
-                int httpPort = getPortValue(configRef, serverName, httpPortNum);
-                int httpsPort = httpsPortNum != null ? getPortValue(configRef, serverName, httpsPortNum) : -1;
-                return new NodeAddress(serverName, host, httpPort, httpsPort);
-            })
-            .toList();
-    }
-
-    /**
-     * Filtering on the status of the instances — returns the first node address whose instance
-     * status is {@code RUNNING}, throwing otherwise.
-     */
-    private NodeAddress runningInstanceFilter(List<NodeAddress> nodeAddressList) {
-        Map<String, InstanceInfo> instanceList = getInstanceList();
-
-        String instanceStatus = null;
-        for (var instance : instanceList.values()) {
-            for (var node : nodeAddressList) {
-                if (instance.name().equals(node.serverName())) {
-                    instanceStatus = instance.status();
-                    if (RUNNING_STATUS.equals(instanceStatus)) {
-                        return node;
-                    }
+                return Integer.parseInt(portNum);
+            } catch (NumberFormatException e) {
+                var m = Pattern.compile("\\$\\{(.*)\\}").matcher(portNum);
+                if (m.find()) {
+                    String name = m.group(1);
+                    var cv = restClient.getSystemProperty(configRef, name);
+                    var sv = restClient.getServerSystemProperty(serverName, name);
+                    if (sv != null && !sv.isBlank()) return Integer.parseInt(sv);
+                    return cv != null ? Integer.parseInt(cv) : -1;
                 }
+                return -1;
             }
         }
-
-        throw new RuntimeException(nodeAddressList.size() == 1
-            ? "The " + nodeAddressList.getFirst().serverName() + " server-instance status is: " + instanceStatus
-            : "Could not find any instance with RUNNING status in cluster: " + target);
     }
 
-    // ----------------------------------------------------------------------
-    // REST calls (delegated to the official GlassFish admin REST client's connection)
-    // ----------------------------------------------------------------------
+    class AdminServer extends ServerStrategy {
 
-    private RestResponse get(String path) {
-        try {
-            Builder builder = httpClient.target(URI.create(adminBaseUrl + path)).request();
-            builder.header("X-Requested-By", "GlassFish REST Client");
-            builder.header("Accept", MediaType.APPLICATION_XML);
-            Response response = builder.get();
-            return new RestResponse(response);
-        } catch (Exception e) {
-            throw new RuntimeException("GET " + path + " failed", e);
+        public AdminServer() {
+            super();
         }
-    }
 
-    private RestResponse post(String path, Entity<?> entity) {
-        try {
-            Builder builder = httpClient.target(URI.create(adminBaseUrl + path)).request();
-            builder.header("X-Requested-By", "GlassFish REST Client");
-            builder.header("Accept", MediaType.APPLICATION_XML);
-            Response response = builder.post(entity);
-            return new RestResponse(response);
-        } catch (Exception e) {
-            throw new RuntimeException("POST " + path + " failed", e);
-        }
-    }
+        @Override
+        public List<NodeAddress> getNodeAddressList() {
+            String nodeHost = "localhost"; // default host
+            setNodes(new ArrayList<NodeAddress>());
 
-    private void addOptionalPart(org.glassfish.jersey.media.multipart.FormDataMultiPart multiPart,
-        String name, String value) {
-        if (value != null) {
-            multiPart.bodyPart(new org.glassfish.jersey.media.multipart.FormDataBodyPart(name, value));
-        }
-    }
-
-    // ----------------------------------------------------------------------
-    // Attribute accessors built on top of the official REST responses
-    // ----------------------------------------------------------------------
-
-    private ServerAttributes getServerAttributes(String server) {
-        RestResponse response = get(adminBaseUrl + "/servers/server/" + server);
-        return new ServerAttributes(response);
-    }
-
-    private ClusterAttributes getClusterAttributes(String cluster) {
-        RestResponse response = get(adminBaseUrl + "/clusters/cluster/" + cluster);
-        return new ClusterAttributes(response);
-    }
-
-    private Map<String, InstanceInfo> getServerInstances(String target) {
-        RestResponse response = get(adminBaseUrl + "/clusters/cluster/" + target + "/server-ref");
-        return parseInstances(response);
-    }
-
-    private NodeConfig getNodeConfig(String nodeRef) {
-        RestResponse response = get(adminBaseUrl + "/nodes/node/" + nodeRef);
-        return new NodeConfig(response);
-    }
-
-    private List<String> getVirtualServers(String configRef, String targetName) {
-        RestResponse response = get(adminBaseUrl + "/configs/config/" + configRef
-            + "/http-service/list-virtual-servers?target=" + targetName);
-        List<String> result = new ArrayList<>();
-        List<?> children = response.getChildren();
-        if (children != null) {
-            for (Object child : children) {
-                if (child instanceof Map) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> childMap = (Map<String, Object>) child;
-                    Object message = childMap.get("message");
-                    if (message != null && !"__asadmin".equals(message)) {
-                        result.add(String.valueOf(message));
-                    }
+            // getting the server attributes is happening too fast.  The admin server hasn't started yet.
+            int count = 10;
+            ServerAttribute serverAttributes = restClient.getServerAttributes(ADMINSERVER);
+            while ((serverAttributes == null || serverAttributes.configRef() == null) && count-- > 0) {
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException ignore) {
                 }
+                serverAttributes = restClient.getServerAttributes(ADMINSERVER);
             }
-        }
-        return result;
-    }
 
-    private List<String> getNetworkListeners(String configRef, List<String> virtualServers) {
-        List<String> listeners = new ArrayList<>();
-        for (String vs : virtualServers) {
-            VirtualServerAttribute vsAttr = getVirtualServerAttributes(configRef, vs);
-            if (vsAttr.networkListeners != null) {
-                listeners.addAll(vsAttr.networkListeners);
+            if (serverAttributes == null || serverAttributes.configRef() == null) {
+                throw new GlassFishClientException("Could not retrieve admin server attributes after retries");
             }
-        }
-        return listeners;
-    }
 
-    private String getActiveHttpPort(String configRef, List<String> networkListeners, boolean secure) {
-        for (String nl : networkListeners) {
-            ListenerAttribute listener = getListenerAttributes(configRef, nl);
-            if (!listener.enabled) {
-                continue;
-            }
-            if (secure == isSecureProtocol(configRef, listener.protocol)) {
-                return listener.port;
-            }
-        }
-        return null;
-    }
+            nodeHost = getConfiguration().getAdminHost();
 
-    private boolean isSecureProtocol(String configRef, String protocolName) {
-        RestResponse response = get(adminBaseUrl + "/configs/config/" + configRef
-            + "/network-config/protocols/protocol/" + protocolName);
-        Map<String, String> props = response.getProperties();
-        if (props != null) {
-            String securityEnabled = props.get("securityEnabled");
-            return Boolean.parseBoolean(securityEnabled);
-        }
-        return false;
-    }
+            String configRef = serverAttributes.configRef();
+            List<String> virtualServers = getVirtualServers(configRef, ADMINSERVER);
+            List<String> networkListeners = getNetworkListeners(configRef, virtualServers);
+            String httpPortNum = getActiveHttpPort(configRef, networkListeners, false);
+            String httpsPortNum = getActiveHttpPort(configRef, networkListeners, true);
 
-    private int getPortValue(String configRef, String serverName, String portNum) {
-        try {
-            return Integer.parseInt(portNum);
-        } catch (NumberFormatException e) {
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\$\\{(.*)\\}").matcher(portNum);
-            if (m.find()) {
-                String name = m.group(1);
-                String cv = getSystemProperty(configRef, name);
-                String sv = getServerSystemProperty(serverName, name);
-                if (sv != null && !sv.isBlank()) {
-                    return Integer.parseInt(sv);
-                }
-                return cv != null ? Integer.parseInt(cv) : -1;
-            }
-            return -1;
+            int httpPort = getPortValue(configRef, ADMINSERVER, httpPortNum);
+            int httpsPort = httpsPortNum != null ? getPortValue(configRef, ADMINSERVER, httpsPortNum) : -1;
+            addNode(new NodeAddress(ADMINSERVER, nodeHost, httpPort, httpsPort));
+            return getNodes();
         }
     }
 
-    private String getSystemProperty(String configRef, String propertyName) {
-        RestResponse response = get(adminBaseUrl + "/configs/config/" + configRef
-            + "/system-property/" + propertyName);
-        Map<String, String> props = response.getProperties();
-        return props != null ? props.get("value") : null;
-    }
+    class StandaloneServer extends ServerStrategy {
 
-    private String getServerSystemProperty(String server, String propertyName) {
-        RestResponse response = get(adminBaseUrl + "/servers/server/" + server
-            + "/system-property/" + propertyName);
-        Map<String, String> props = response.getProperties();
-        return props != null ? props.get("value") : null;
-    }
-
-    private VirtualServerAttribute getVirtualServerAttributes(String configRef, String virtualServer) {
-        RestResponse response = get(adminBaseUrl + "/configs/config/" + configRef
-            + "/http-service/virtual-server/" + virtualServer);
-        return new VirtualServerAttribute(response);
-    }
-
-    private ListenerAttribute getListenerAttributes(String configRef, String listener) {
-        RestResponse response = get(adminBaseUrl + "/configs/config/" + configRef
-            + "/network-config/network-listeners/network-listener/" + listener);
-        return new ListenerAttribute(response);
-    }
-
-    private Map<String, InstanceInfo> getInstanceList() {
-        RestResponse response = get(adminBaseUrl + "/list-instances");
-        return parseInstances(response);
-    }
-
-    private String getHostAddress(ServerAttributes serverAttributes) {
-        String nodeHost = getNodeConfig(serverAttributes.nodeRef).nodeHost;
-        if ("localhost".equals(nodeHost)) {
-            nodeHost = configuration.getAdminHost();
+        public StandaloneServer() {
+            super();
         }
-        return nodeHost;
-    }
 
-    // ----------------------------------------------------------------------
-    // Helper value types parsed from official RestResponse
-    // ----------------------------------------------------------------------
+        @Override
+        public List<NodeAddress> getNodeAddressList() {
+            setNodes(new ArrayList<>());
 
-    @SuppressWarnings("unused")
-    private Map<String, String> asStringMap(RestResponse response, String entryKey) {
-        Map<String, String> result = new HashMap<>();
-        Map<String, Object> extra = response.getExtraProperties();
-        if (extra == null) {
-            return result;
-        }
-        Object entry = extra.get(entryKey);
-        if (entry instanceof Map) {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> entryMap = (Map<String, Object>) entry;
-            for (Map.Entry<String, Object> e : entryMap.entrySet()) {
-                result.put(e.getKey(), String.valueOf(e.getValue()));
-            }
-        }
-        return result;
-    }
+            var serverAttributes = restClient.getServerAttributes(getTarget());
+            String nodeHost = getHostAddress(serverAttributes);
+            String configRef = serverAttributes.configRef();
 
-    /** Cached attributes of a {@code servers/server} resource. */
-    private static class ServerAttributes {
-        String configRef;
-        String nodeRef;
+            List<String> virtualServers = getVirtualServers(configRef, getTarget());
+            List<String> networkListeners = getNetworkListeners(configRef, virtualServers);
+            String httpPortNum = getActiveHttpPort(configRef, networkListeners, false);
+            String httpsPortNum = getActiveHttpPort(configRef, networkListeners, true);
 
-        ServerAttributes(RestResponse response) {
-            Map<String, String> props = response.getProperties();
-            if (props != null) {
-                this.configRef = props.get("configRef");
-                this.nodeRef = props.get("nodeRef");
-            }
-            Map<String, Object> extra = response.getExtraProperties();
-            if (extra != null && this.configRef == null) {
-                Object entity = extra.get("entity");
-                if (entity instanceof Map) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> entityMap = (Map<String, Object>) entity;
-                    this.configRef = (String) entityMap.get("configRef");
-                    this.nodeRef = (String) entityMap.get("nodeRef");
-                }
-            }
+            int httpPort = getPortValue(configRef, getTarget(), httpPortNum);
+            int httpsPort = httpsPortNum != null ? getPortValue(configRef, getTarget(), httpsPortNum) : -1;
+            addNode(new NodeAddress(getTarget(), nodeHost, httpPort, httpsPort));
+            return getNodes();
         }
     }
 
-    /** Cached attributes of a {@code clusters/cluster} resource. */
-    private static class ClusterAttributes {
-        String configRef;
+    class ClusterServer extends ServerStrategy {
 
-        ClusterAttributes(RestResponse response) {
-            Map<String, String> props = response.getProperties();
-            if (props != null) {
-                this.configRef = props.get("configRef");
-            }
-            Map<String, Object> extra = response.getExtraProperties();
-            if (extra != null && this.configRef == null) {
-                Object entity = extra.get("entity");
-                if (entity instanceof Map) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> entityMap = (Map<String, Object>) entity;
-                    this.configRef = (String) entityMap.get("configRef");
-                }
-            }
+        public ClusterServer() {
+            super();
+        }
+
+        @Override
+        public List<NodeAddress> getNodeAddressList() {
+            var clusterAttributes = restClient.getClusterAttributes(getTarget());
+            var serverInstances = restClient.getServerInstances(getTarget()).instances();
+            String configRef = clusterAttributes.configRef();
+
+            List<String> virtualServers = getVirtualServers(configRef, getTarget());
+            List<String> networkListeners = getNetworkListeners(configRef, virtualServers);
+            String httpPortNum = getActiveHttpPort(configRef, networkListeners, false);
+            String httpsPortNum = getActiveHttpPort(configRef, networkListeners, true);
+
+            List<NodeAddress> clusterNodes = serverInstances.keySet().stream()
+                .map(serverName -> {
+                    var attrs = restClient.getServerAttributes(serverName);
+                    String host = getHostAddress(attrs);
+                    int httpPort = getPortValue(configRef, serverName, httpPortNum);
+                    int httpsPort = getPortValue(configRef, serverName, httpsPortNum);
+                    return new NodeAddress(serverName, host, httpPort, httpsPort);
+                })
+                .toList();
+            setNodes(new ArrayList<>(clusterNodes));
+            return getNodes();
         }
     }
 
-    /** Cached attributes of a {@code nodes/node} resource. */
-    private static class NodeConfig {
-        String nodeHost;
-
-        NodeConfig(RestResponse response) {
-            Map<String, String> props = response.getProperties();
-            if (props != null) {
-                this.nodeHost = props.get("nodeHost");
-            }
-            Map<String, Object> extra = response.getExtraProperties();
-            if (extra != null && this.nodeHost == null) {
-                Object entity = extra.get("entity");
-                if (entity instanceof Map) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> entityMap = (Map<String, Object>) entity;
-                    this.nodeHost = (String) entityMap.get("nodeHost");
-                }
-            }
-        }
-    }
-
-    /** Cached attributes of a virtual-server resource. */
-    private static class VirtualServerAttribute {
-        List<String> networkListeners;
-
-        VirtualServerAttribute(RestResponse response) {
-            Map<String, String> props = response.getProperties();
-            if (props != null) {
-                String nl = props.get("networkListeners");
-                this.networkListeners = nl != null ? List.of(nl.split(",")) : List.of();
-            } else {
-                this.networkListeners = List.of();
-            }
-        }
-    }
-
-    /** Cached attributes of a network-listener resource. */
-    private static class ListenerAttribute {
-        boolean enabled;
-        String port;
-        String protocol;
-
-        ListenerAttribute(RestResponse response) {
-            Map<String, String> props = response.getProperties();
-            if (props != null) {
-                this.enabled = Boolean.parseBoolean(props.get("enabled"));
-                this.port = props.get("port");
-                this.protocol = props.get("protocol");
-            } else {
-                this.enabled = false;
-                this.port = null;
-                this.protocol = null;
-            }
-        }
-    }
-
-    /** Instances returned by {@code list-instances} or {@code server-ref}. */
-    private static class InstanceInfo {
-        final String name;
-        final String status;
-
-        InstanceInfo(String name, String status) {
-            this.name = name;
-            this.status = status;
-        }
-
-        String name() {
-            return name;
-        }
-
-        String status() {
-            return status;
-        }
-    }
-
-    private Map<String, InstanceInfo> parseInstances(RestResponse response) {
-        Map<String, InstanceInfo> instances = new HashMap<>();
-        List<?> children = response.getChildren();
-        if (children != null) {
-            for (Object child : children) {
-                if (child instanceof Map) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> childMap = (Map<String, Object>) child;
-                    Object name = childMap.get("name");
-                    Object status = childMap.get("status");
-                    if (name != null) {
-                        instances.put(String.valueOf(name),
-                            new InstanceInfo(String.valueOf(name),
-                                status != null ? String.valueOf(status) : null));
-                    }
-                }
-            }
-        }
-        return instances;
-    }
-
-    /**
-     * The network address of the target GlassFish instance used to build the
-     * {@link HTTPContext} of a deployment.
-     */
     public record NodeAddress(String serverName, String host, int httpPort, int httpsPort) {
         public static final String HTTP_PROTOCOL_PREFIX = "http://";
         public static final String HTTPS_PROTOCOL_PREFIX = "https://";
@@ -909,33 +603,5 @@ public class GlassFishAdminClient {
         public static String getHttpProtocolPrefix(boolean secure) {
             return secure ? HTTPS_PROTOCOL_PREFIX : HTTP_PROTOCOL_PREFIX;
         }
-    }
-
-    private String resolveContextRoot(Map<String, Object> childMap) {
-        Object moduleInfo = childMap.get("moduleInfo");
-        String contextRoot = null;
-        if (moduleInfo instanceof Map) {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> infoMap = (Map<String, Object>) moduleInfo;
-            Object cr = infoMap.get("contextRoot");
-            if (cr != null) {
-                contextRoot = String.valueOf(cr);
-            }
-        }
-        if (contextRoot == null) {
-            Object props = childMap.get("properties");
-            if (props instanceof Map) {
-                @SuppressWarnings("unchecked")
-                Map<String, String> propMap = (Map<String, String>) props;
-                contextRoot = propMap.get("contextRoot");
-            }
-        }
-        if (contextRoot == null || contextRoot.isBlank()) {
-            contextRoot = "/";
-        }
-        if (!contextRoot.startsWith("/")) {
-            contextRoot = "/" + contextRoot;
-        }
-        return contextRoot;
     }
 }

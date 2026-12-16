@@ -44,13 +44,6 @@
       <scope>test</scope>
     </dependency>
 
-    <!-- Official GlassFish admin REST client (replaces the custom REST client) -->
-    <dependency>
-      <groupId>org.glassfish.main.admin</groupId>
-      <artifactId>rest-client</artifactId>
-      <version>8.0.5</version>
-    </dependency>
-
   </dependencies>
 
   <profiles>

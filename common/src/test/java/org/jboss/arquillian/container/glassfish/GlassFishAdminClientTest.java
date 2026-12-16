@@ -1,72 +1,80 @@
 package org.jboss.arquillian.container.glassfish;
 
+import org.jboss.arquillian.container.glassfish.client.ActionResult;
+import org.jboss.arquillian.container.glassfish.client.ApplicationAttribute;
+import org.jboss.arquillian.container.glassfish.client.GlassFishRestClient;
+import org.jboss.arquillian.container.glassfish.client.SubComponents;
 import org.jboss.arquillian.container.spi.client.container.DeploymentException;
 import org.jboss.shrinkwrap.api.ShrinkWrap;
 import org.jboss.shrinkwrap.api.asset.StringAsset;
 import org.jboss.shrinkwrap.api.spec.WebArchive;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.*;
+import java.io.IOException;
+import java.util.Map;
 
-/**
- * Unit tests for {@link GlassFishAdminClient} that do not require a running
- * GlassFish instance (the official {@link org.glassfish.admin.rest.client.RestClient}
- * is constructed but no connection is attempted unless {@link #start()} or
- * {@link #isDASRunning()} is invoked).
- */
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
 class GlassFishAdminClientTest {
 
-    private GlassFishAdminClient newClient() {
-        GlassFishContainerConfiguration config = new GlassFishContainerConfiguration();
+    private GlassFishRestClient restClient;
+    private GlassFishAdminClient adminClient;
+    private WebArchive war;
+
+    @BeforeEach
+    void setUp() {
+        restClient = mock(GlassFishRestClient.class);
+        var config = new GlassFishContainerConfiguration();
         config.setAdminHost("localhost");
         config.setAdminPort(4848);
         config.setAdminUser("admin");
         config.setAdminPassword("adminadmin");
-        return new GlassFishAdminClient(config);
+        adminClient = new GlassFishAdminClient(config, restClient);
+        adminClient.setNodeAddress(new GlassFishAdminClient.NodeAddress("server", "localhost", 8080, 8181));
+
+        war = ShrinkWrap.create(WebArchive.class, "test.war")
+            .add(new StringAsset("<html/>"), "index.html");
     }
 
     @Test
     void shouldThrowOnNullArchive() {
-        GlassFishAdminClient adminClient = newClient();
         assertThrows(NullPointerException.class, () -> adminClient.deploy(null));
         assertThrows(NullPointerException.class, () -> adminClient.undeploy(null));
     }
 
     @Test
-    void shouldReportDASNotRunningWhenUnreachable() {
-        GlassFishAdminClient adminClient = newClient();
-        // No GlassFish is running in unit tests, so the DAS health check must fail gracefully.
+    void shouldDeploySuccessfully() throws IOException, DeploymentException {
+        when(restClient.deployApplication(any())).thenReturn(
+            ActionResult.fromParsedMap(Map.of("exit_code", "SUCCESS")));
+        when(restClient.getSubComponents("test")).thenReturn(SubComponents.empty());
+        when(restClient.getApplicationAttributes("test")).thenReturn(
+            new ApplicationAttribute("test", "/test"));
+
+        var metadata = adminClient.deploy(war);
+        assertNotNull(metadata);
+    }
+
+    @Test
+    void shouldUndeploySuccessfully() throws IOException, DeploymentException {
+        when(restClient.undeployApplication("test", "server")).thenReturn(
+            ActionResult.fromParsedMap(Map.of("exit_code", "SUCCESS")));
+
+        assertDoesNotThrow(() -> adminClient.undeploy(war));
+    }
+
+    @Test
+    void shouldReportDASNotRunning() {
+        when(restClient.isDASRunning()).thenReturn(false);
         assertFalse(adminClient.isDASRunning());
     }
 
     @Test
-    void shouldExtractDeploymentName() {
-        GlassFishAdminClient adminClient = newClient();
-
-        assertEquals("test", adminClient.extractDeploymentName("test.war"));
-        assertEquals("path/to/test", adminClient.extractDeploymentName("/path/to/test.ear"));
-        assertEquals("my-app", adminClient.extractDeploymentName("my-app.war"));
-        assertEquals("app", adminClient.extractDeploymentName("app"));
-    }
-
-    @Test
-    void deployWithNullArchiveThrowsBeforeAnyNetworkCall() throws Exception {
-        GlassFishAdminClient adminClient = newClient();
-        WebArchive war = null;
-        assertThrows(NullPointerException.class, () -> adminClient.deploy(war));
-        assertThrows(NullPointerException.class, () -> adminClient.undeploy(war));
-    }
-
-    @Test
-    void shouldCreateClientWithConfiguration() {
-        GlassFishContainerConfiguration config = new GlassFishContainerConfiguration();
-        config.setAdminHost("the-host");
-        config.setAdminPort(9999);
-        config.setAdminHttps(true);
-        config.setAdminUser("the-user");
-        config.setAdminPassword("the-pass");
-        GlassFishAdminClient adminClient = new GlassFishAdminClient(config);
-        assertNotNull(adminClient);
-        assertFalse(adminClient.isDASRunning());
+    void shouldReportDASRunning() {
+        when(restClient.isDASRunning()).thenReturn(true);
+        assertTrue(adminClient.isDASRunning());
     }
 }
