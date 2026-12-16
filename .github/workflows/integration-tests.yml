@@ -193,7 +193,7 @@ jobs:
           name: server-log-gf9-remote
           path: integration-tests/target/glassfish9/glassfish/domains/domain1/logs/server.log
 
-  embedded-v8:
+  gf8-embedded:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -207,7 +207,7 @@ jobs:
       - name: Run GlassFish Embedded Tests (v8)
         run: ./mvnw -B verify -pl integration-tests -am -Pembedded,v8 --file pom.xml
 
-  embedded-v9:
+  gf9-embedded:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
